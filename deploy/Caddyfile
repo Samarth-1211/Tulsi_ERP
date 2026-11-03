@@ -1,6 +1,8 @@
 # Tulsi ERP API edge proxy (the `caddy` service in ../docker-compose.yml).
 #
 #   https://{$API_DOMAIN}  -> NestJS backend (backend:3000 on the Docker network)
+#   https://{$MCP_DOMAIN}  -> AI-assistant (MCP) connector (tulsi-erp-mcp:8790, its own
+#                             compose project in /opt/tulsi-erp-mcp on the same edge network)
 #
 # Caddy obtains and renews a Let's Encrypt certificate automatically once
 # API_DOMAIN points at this server (DNS only, not proxied through Cloudflare)
@@ -28,4 +30,28 @@
 	# Caddy sets X-Forwarded-For / -Proto / -Host; the backend trusts one hop
 	# (TRUST_PROXY=1) so rate limits and logs see the real client IP.
 	reverse_proxy backend:3000
+}
+
+# MCP connector (tulsi-erp-mcp repo). Until that container runs, this site
+# answers 502; the API above is unaffected. Same DNS-only rule as API_DOMAIN.
+{$MCP_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	encode zstd gzip
+
+	# MCP requests and sign-in forms are small; the connector caps bodies at 1 MB too.
+	request_body {
+		max_size 1MB
+	}
+
+	# The connector (TRUST_PROXY=1) passes Caddy's X-Forwarded-For on to the
+	# backend, so per-IP sign-in limits see the real user.
+	reverse_proxy tulsi-erp-mcp:8790 {
+		transport http {
+			read_timeout 120s
+		}
+	}
 }

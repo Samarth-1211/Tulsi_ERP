@@ -2,6 +2,7 @@
 # (The frontend is deployed separately, on Cloudflare.)
 #
 #   caddy     HTTPS for API_DOMAIN (automatic Let's Encrypt), proxies to the backend  (ports 80/443)
+#             and for MCP_DOMAIN, proxied to the MCP connector (separate tulsi-erp-mcp project)
 #   backend   NestJS API + Prisma; applies migrations on start                         (internal :3000)
 #   postgres  PostgreSQL 16                                                            (internal :5432)
 #
@@ -90,6 +91,9 @@ services:
     environment:
       API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN in .env}
       ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env}
+      # AI-assistant connector host (tulsi-erp-mcp). Defaulted so a deploy never
+      # fails, and the Caddyfile never sees an empty site address, without it in .env.
+      MCP_DOMAIN: ${MCP_DOMAIN:-mcp.tulsicrm.tdmgroups.com}
     ports:
       - "80:80"
       - "443:443"

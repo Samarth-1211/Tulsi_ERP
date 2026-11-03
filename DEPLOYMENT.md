@@ -405,6 +405,27 @@ The frontend (`Tulsi_Frontend`, React + Vite) is a static build. In Cloudflare *
   ```
   Preview deployments (`https://<hash>.tulsi-erp.pages.dev`) are blocked by CORS unless you list them. That's expected.
 
+### 7.1 AI-assistant (MCP) connector
+
+Claude, ChatGPT and Gemini reach Tulsi ERP through the connector in the separate
+[`tulsi-erp-mcp`](https://github.com/Samarth-1211/tulsi-erp-mcp) repo, served at
+`https://MCP_DOMAIN/mcp` (default `mcp.tulsicrm.tdmgroups.com`). This repo only
+holds Caddy's site block for it (`deploy/Caddyfile`); the connector runs as its own
+compose project, so `deploy.sh --remove-orphans` never touches it.
+
+1. DNS: A record for `MCP_DOMAIN` → the VPS, **DNS only**. It's a two-level name
+   under the zone, which Cloudflare's Universal SSL doesn't cover, so it must not be proxied.
+2. Optional: `MCP_DOMAIN=<host>` in `.env` for another host name, then `docker compose up -d caddy`.
+3. Connector, as `deploy`:
+   ```bash
+   cd /opt && git clone <tulsi-erp-mcp repo> && cd tulsi-erp-mcp/deploy
+   cp .env.example .env && chmod 600 .env   # CONNECTOR_SECRET=$(openssl rand -hex 32)
+   docker compose up -d --build              # joins the tulsi-erp_edge network
+   curl https://mcp.tulsicrm.tdmgroups.com/health   # {"ok":true,"app":"up",…}
+   ```
+Until the connector runs, `MCP_DOMAIN` answers 502 and the API is unaffected.
+Details, settings and per-assistant setup: the connector's README.
+
 ---
 
 ## 8. Database: initialization, migrations, backups
