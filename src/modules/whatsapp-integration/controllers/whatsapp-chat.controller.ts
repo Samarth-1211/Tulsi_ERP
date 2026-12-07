@@ -19,6 +19,7 @@ import { contentDisposition } from '../../../common/utils/upload.util';
 import { WhatsAppMessagingService } from '../services/whatsapp-messaging.service';
 import { MAX_OUTBOUND_DOCUMENT_BYTES } from '../services/whatsapp-media-storage.service';
 import {
+  ReactWhatsAppMessageDto,
   SendWhatsAppMediaDto,
   SendWhatsAppMessageDto,
   SendWhatsAppTemplateDto,
@@ -63,10 +64,10 @@ export class WhatsAppChatController {
     @Body() dto: SendWhatsAppMessageDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.messagingService.sendMessage(user, leadId, dto.text);
+    return this.messagingService.sendMessage(user, leadId, dto.text, dto.replyToMessageId);
   }
 
-  // An image (JPG/PNG) or a PDF, with an optional caption.
+  // An image, video, audio file or document, with an optional caption.
   @Post('media')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_OUTBOUND_DOCUMENT_BYTES, files: 1 } }))
   sendMedia(
@@ -75,7 +76,7 @@ export class WhatsAppChatController {
     @Body() dto: SendWhatsAppMediaDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.messagingService.sendMedia(user, leadId, file, dto.caption);
+    return this.messagingService.sendMedia(user, leadId, file, dto.caption, dto.replyToMessageId);
   }
 
   @Post('template')
@@ -91,6 +92,17 @@ export class WhatsAppChatController {
   @Post('read')
   markRead(@Param('leadId') leadId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.messagingService.markRead(user, leadId);
+  }
+
+  // Emoji reaction on a customer's message; an empty emoji clears ours.
+  @Post('messages/:messageId/reaction')
+  react(
+    @Param('leadId') leadId: string,
+    @Param('messageId', new ParseUUIDPipe()) messageId: string,
+    @Body() dto: ReactWhatsAppMessageDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.messagingService.reactToMessage(user, leadId, messageId, dto.emoji);
   }
 
   @Get('messages/:messageId/media')

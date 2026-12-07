@@ -272,6 +272,7 @@ export class WhatsAppWebhookService implements OnApplicationBootstrap {
           mediaId: content.mediaId,
           mediaMimeType: content.mediaMimeType,
           mediaFileName: content.mediaFileName,
+          replyToWaMessageId: message.context?.id ?? undefined,
           phoneNumberId: value.metadata?.phone_number_id ?? integration.phoneNumberId,
           rawPayload: { message, contact: contact ?? null } as unknown as Prisma.InputJsonValue,
           status: WhatsAppMessageStatus.DELIVERED,

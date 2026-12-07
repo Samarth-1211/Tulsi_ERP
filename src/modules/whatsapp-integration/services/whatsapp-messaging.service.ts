@@ -14,11 +14,14 @@ import { AuthenticatedUser } from '../../../common/decorators/current-user.decor
 import { leadVisibilityWhere } from '../../../common/utils/lead-scope.util';
 import { MetaApiError, MetaWhatsAppClientService } from './meta-whatsapp-client.service';
 import { uploadedFileName } from '../../../common/utils/upload.util';
-import {
-  MAX_OUTBOUND_DOCUMENT_BYTES,
-  MAX_OUTBOUND_IMAGE_BYTES,
-  WhatsAppMediaStorageService,
-} from './whatsapp-media-storage.service';
+import { OutboundMessageType, WhatsAppMediaStorageService } from './whatsapp-media-storage.service';
+
+const LIMIT_LABEL: Record<OutboundMessageType, string> = {
+  image: 'images',
+  video: 'videos',
+  audio: 'audio files',
+  document: 'documents',
+};
 
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Meta's re-engagement error for messages sent outside the 24h window.
@@ -47,6 +50,9 @@ const MESSAGE_SELECT = {
   errorCode: true,
   errorMessage: true,
   sentByUserId: true,
+  sentByUser: { select: { id: true, name: true } },
+  replyToWaMessageId: true,
+  ourReaction: true,
   waTimestamp: true,
   createdAt: true,
 } satisfies Prisma.WhatsAppMessageSelect;
@@ -129,7 +135,35 @@ export class WhatsAppMessagingService {
       create: { userId: actor.userId, leadId: lead.id, lastReadAt: now },
       update: { lastReadAt: now },
     });
+    await this.sendReadReceipt(actor, lead.id);
     return { leadId: lead.id, lastReadAt: now };
+  }
+
+  /**
+   * Blue ticks on the customer's phone, like opening a chat in WhatsApp. Meta
+   * marks everything up to the newest inbound message as read, so one call
+   * covers the thread; `customerReadAt` stops it being repeated. Best-effort —
+   * a failure here must never stop the chat from opening.
+   */
+  private async sendReadReceipt(actor: AuthenticatedUser, leadId: string): Promise<void> {
+    try {
+      const unread = await this.prisma.whatsAppMessage.findMany({
+        where: { leadId, direction: WhatsAppMessageDirection.INBOUND, customerReadAt: null, waMessageId: { not: null } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, waMessageId: true },
+      });
+      if (!unread.length) return;
+
+      const integration = await this.getConnectedIntegration(actor.orgId);
+      const token = this.encryption.decrypt(integration.accessTokenEncrypted);
+      await this.metaClient.markAsRead(integration.phoneNumberId, token, unread[0].waMessageId!);
+      await this.prisma.whatsAppMessage.updateMany({
+        where: { id: { in: unread.map((m) => m.id) } },
+        data: { customerReadAt: new Date() },
+      });
+    } catch {
+      // Not connected, message too old for Meta, network — retried on the next open.
+    }
   }
 
   async listMessages(actor: AuthenticatedUser, leadId: string) {
@@ -168,44 +202,99 @@ export class WhatsAppMessagingService {
     };
   }
 
-  async sendMessage(actor: AuthenticatedUser, leadId: string, text: string) {
+  async sendMessage(actor: AuthenticatedUser, leadId: string, text: string, replyToMessageId?: string) {
     const lead = await this.getAccessibleLead(actor, leadId);
     const { integration, to } = await this.getReplyTarget(actor, lead);
+    const replyTo = await this.resolveQuoted(lead.id, replyToMessageId);
 
-    return this.recordAndSend(actor, lead, integration, to, { messageType: 'text', textBody: text }, (token) =>
-      this.metaClient.sendTextMessage(integration.phoneNumberId, token, to, text),
+    return this.recordAndSend(
+      actor,
+      lead,
+      integration,
+      to,
+      { messageType: 'text', textBody: text, replyToWaMessageId: replyTo },
+      (token) => this.metaClient.sendTextMessage(integration.phoneNumberId, token, to, text, replyTo),
     );
   }
 
+  /** The wamid of the message being quoted — it has to be a live message on this lead's thread. */
+  private async resolveQuoted(leadId: string, messageId?: string): Promise<string | undefined> {
+    if (!messageId) return undefined;
+    const quoted = await this.prisma.whatsAppMessage.findFirst({
+      where: { id: messageId, leadId },
+      select: { waMessageId: true },
+    });
+    if (!quoted) throw new NotFoundException('The message you are replying to was not found');
+    return quoted.waMessageId ?? undefined;
+  }
+
   /**
-   * Sends an image (JPG/PNG) or a PDF from the chat, with an optional
-   * caption. Our copy of the file is kept so the thread can show it — also
-   * when the send fails.
+   * Reacts to a customer's message with an emoji (empty emoji removes our
+   * reaction). Reactions are free-form messages, so the 24-hour window rule
+   * applies. They're stored on the message, not as a thread entry.
+   */
+  async reactToMessage(actor: AuthenticatedUser, leadId: string, messageId: string, emoji: string) {
+    const lead = await this.getAccessibleLead(actor, leadId);
+    const trimmed = emoji.trim();
+    if (trimmed && !/^\p{Extended_Pictographic}/u.test(trimmed)) {
+      throw new BadRequestException('Choose an emoji to react with');
+    }
+
+    const message = await this.prisma.whatsAppMessage.findFirst({
+      where: { id: messageId, leadId: lead.id },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+    if (message.direction !== WhatsAppMessageDirection.INBOUND || !message.waMessageId) {
+      throw new BadRequestException("You can only react to the customer's messages");
+    }
+
+    const { integration, to } = await this.getReplyTarget(actor, lead);
+    const token = this.encryption.decrypt(integration.accessTokenEncrypted);
+    try {
+      await this.metaClient.sendReaction(integration.phoneNumberId, token, to, message.waMessageId, trimmed);
+    } catch (err) {
+      throw new BadRequestException(err instanceof MetaApiError ? err.message : 'Could not send the reaction');
+    }
+
+    const updated = await this.prisma.whatsAppMessage.update({
+      where: { id: message.id },
+      data: { ourReaction: trimmed || null },
+      select: MESSAGE_SELECT,
+    });
+    return updated;
+  }
+
+  /**
+   * Sends a file from the chat — an image (JPG/PNG), video (MP4/3GP), audio
+   * (MP3/M4A/AAC/AMR/OGG) or a document (PDF, Word, Excel, PowerPoint, TXT,
+   * CSV) — with an optional caption (not for audio). Our copy of the file is
+   * kept so the thread can show it — also when the send fails.
    */
   async sendMedia(
     actor: AuthenticatedUser,
     leadId: string,
     file: Express.Multer.File | undefined,
     caption: string | undefined,
+    replyToMessageId?: string,
   ) {
     const lead = await this.getAccessibleLead(actor, leadId);
     if (!file?.buffer?.length) {
       throw new BadRequestException('Choose a file to send (multipart field "file")');
     }
-    const type = this.mediaStorage.detectOutboundType(file.buffer);
+    const fileName = uploadedFileName(file);
+    const type = this.mediaStorage.detectOutboundType(file.buffer, fileName);
     if (!type) {
-      throw new BadRequestException('Only JPG or PNG images and PDF files can be sent on WhatsApp from here');
+      throw new BadRequestException(
+        "This file type can't be sent on WhatsApp. Use a JPG/PNG image, MP4 video, MP3/M4A/AAC/OGG audio, or a PDF, Word, Excel, PowerPoint, TXT or CSV file",
+      );
     }
-    if (type.messageType === 'image' && file.size > MAX_OUTBOUND_IMAGE_BYTES) {
-      throw new BadRequestException('WhatsApp only accepts images up to 5 MB');
-    }
-    if (file.size > MAX_OUTBOUND_DOCUMENT_BYTES) {
-      throw new BadRequestException('The PDF must be 50 MB or smaller');
+    if (file.size > type.maxBytes) {
+      throw new BadRequestException(`WhatsApp only accepts ${LIMIT_LABEL[type.messageType]} up to ${type.maxBytes / 1024 / 1024} MB`);
     }
 
     const { integration, to } = await this.getReplyTarget(actor, lead);
-    const fileName = uploadedFileName(file);
-    const text = caption?.trim() || undefined;
+    const replyTo = await this.resolveQuoted(lead.id, replyToMessageId);
+    const text = type.messageType === 'audio' ? undefined : caption?.trim() || undefined;
     const mediaStorageKey = await this.mediaStorage.saveOutbound(file.buffer, type);
 
     return this.recordAndSend(
@@ -220,6 +309,7 @@ export class WhatsAppMessagingService {
         mediaStorageKey,
         mediaFileName: fileName,
         mediaSize: file.size,
+        replyToWaMessageId: replyTo,
       },
       async (token) => {
         const { id: mediaId } = await this.metaClient.uploadMedia(integration.phoneNumberId, token, {
@@ -232,6 +322,7 @@ export class WhatsAppMessagingService {
           mediaId,
           caption: text,
           fileName,
+          replyToWaMessageId: replyTo,
         });
         return { ...result, mediaId };
       },
@@ -340,6 +431,7 @@ export class WhatsAppMessagingService {
       mediaStorageKey?: string;
       mediaFileName?: string;
       mediaSize?: number;
+      replyToWaMessageId?: string;
     },
     send: (accessToken: string) => Promise<{ messages?: { id: string }[]; mediaId?: string }>,
   ) {

@@ -997,6 +997,15 @@ model WhatsAppMessage {
   sentByUserId String?
   sentByUser   User?   @relation("WhatsAppMessageSentBy", fields: [sentByUserId], references: [id])
 
+  // The message this one quotes (Meta's wamid) — set for replies sent from
+  // the chat and for customer replies (webhook context.id).
+  replyToWaMessageId String?
+  // The emoji we reacted with on a customer's message (null = none).
+  ourReaction        String?
+  // When we told WhatsApp this inbound message was read (blue ticks on the
+  // customer's phone) — null until someone opens the chat.
+  customerReadAt     DateTime?
+
   waTimestamp DateTime?
   createdAt   DateTime  @default(now())
 

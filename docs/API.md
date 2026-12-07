@@ -466,7 +466,8 @@ Source: `META_LEAD_FORM` for a Meta-form integration or when form/ad/leadgen ids
 | `POST/GET/PATCH/DELETE` | `/integrations/whatsapp` (+ `/enable`, `/reveal-verify-token`, `/permanent`) | ADMIN | Connect the WABA number |
 | `GET` | `/whatsapp/inbox`, `/whatsapp/templates` | Lead-scoped | Inbox (chats of the leads the caller can see), approved templates |
 | `GET` | `/leads/:leadId/whatsapp/messages`, `/leads/:leadId/whatsapp/messages/:messageId/media` | Lead-scoped | Chat history, media download |
-| `POST` | `/leads/:leadId/whatsapp/messages`, `/media`, `/template`, `/read` | Lead-scoped | Send text / media / template, mark read |
+| `POST` | `/leads/:leadId/whatsapp/messages`, `/media`, `/template`, `/read` | Lead-scoped | Send text / media / template, mark read (also sends WhatsApp read receipts to the customer). Text and media take an optional `replyToMessageId` (quoted reply). Media accepts image JPG/PNG ≤5 MB, video MP4/3GP ≤16 MB, audio MP3/M4A/AAC/AMR/OGG ≤16 MB, documents PDF/Word/Excel/PowerPoint/TXT/CSV ≤50 MB — only while the 24-hour window is open |
+| `POST` | `/leads/:leadId/whatsapp/messages/:messageId/reaction` | Lead-scoped | Emoji reaction on a customer message (`{ emoji }`, empty clears); 24-hour window applies |
 | `GET` | `/whatsapp/ad-sources` | ADMIN | Click-to-WhatsApp ads seen so far |
 | — | `/whatsapp/debug/*` | ADMIN | Debug console |
 

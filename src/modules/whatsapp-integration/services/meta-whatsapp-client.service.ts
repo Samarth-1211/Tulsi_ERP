@@ -93,11 +93,17 @@ export class MetaWhatsAppClientService {
     return this.request(`/${wabaId}?fields=id,name`, accessToken);
   }
 
-  textMessageBody(to: string, body: string) {
+  /** `context` makes the message a quoted reply to one of the thread's messages (by wamid). */
+  private replyContext(replyToWaMessageId?: string) {
+    return replyToWaMessageId ? { context: { message_id: replyToWaMessageId } } : {};
+  }
+
+  textMessageBody(to: string, body: string, replyToWaMessageId?: string) {
     return {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to,
+      ...this.replyContext(replyToWaMessageId),
       type: 'text',
       text: { preview_url: false, body },
     };
@@ -118,10 +124,39 @@ export class MetaWhatsAppClientService {
     accessToken: string,
     to: string,
     body: string,
+    replyToWaMessageId?: string,
   ): Promise<{ messages: { id: string }[] }> {
     return this.request(`/${phoneNumberId}/messages`, accessToken, {
       method: 'POST',
-      body: JSON.stringify(this.textMessageBody(to, body)),
+      body: JSON.stringify(this.textMessageBody(to, body, replyToWaMessageId)),
+    });
+  }
+
+  /** An emoji reaction on a customer's message; an empty emoji removes ours. */
+  async sendReaction(
+    phoneNumberId: string,
+    accessToken: string,
+    to: string,
+    targetWaMessageId: string,
+    emoji: string,
+  ): Promise<{ messages?: { id: string }[] }> {
+    return this.request(`/${phoneNumberId}/messages`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'reaction',
+        reaction: { message_id: targetWaMessageId, emoji },
+      }),
+    });
+  }
+
+  /** Blue ticks on the customer's phone: marks this inbound message (and everything before it) as read. */
+  async markAsRead(phoneNumberId: string, accessToken: string, waMessageId: string): Promise<{ success?: boolean }> {
+    return this.request(`/${phoneNumberId}/messages`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: waMessageId }),
     });
   }
 
@@ -182,16 +217,25 @@ export class MetaWhatsAppClientService {
     return { id: body.id };
   }
 
-  /** Step 2: the message that carries an uploaded image or document, with an optional caption. */
+  /**
+   * Step 2: the message that carries an uploaded image, video, audio or
+   * document. Images, videos and documents take a caption; audio doesn't.
+   */
   async sendMediaMessage(
     phoneNumberId: string,
     accessToken: string,
     to: string,
-    media: { type: 'image' | 'document'; mediaId: string; caption?: string; fileName?: string },
+    media: {
+      type: 'image' | 'video' | 'audio' | 'document';
+      mediaId: string;
+      caption?: string;
+      fileName?: string;
+      replyToWaMessageId?: string;
+    },
   ): Promise<{ messages: { id: string }[] }> {
     const content = {
       id: media.mediaId,
-      ...(media.caption ? { caption: media.caption } : {}),
+      ...(media.caption && media.type !== 'audio' ? { caption: media.caption } : {}),
       // Only documents carry a file name — it's what the recipient sees.
       ...(media.type === 'document' && media.fileName ? { filename: media.fileName } : {}),
     };
@@ -201,6 +245,7 @@ export class MetaWhatsAppClientService {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to,
+        ...this.replyContext(media.replyToWaMessageId),
         type: media.type,
         [media.type]: content,
       }),

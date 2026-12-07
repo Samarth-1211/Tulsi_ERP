@@ -1,10 +1,15 @@
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export class SendWhatsAppMessageDto {
   @IsNotEmpty({ message: 'text is required' })
   @IsString()
   @MaxLength(4096)
   text!: string;
+
+  // Our id of the message being replied to (quoted).
+  @IsOptional()
+  @IsUUID()
+  replyToMessageId?: string;
 }
 
 // Sent as multipart form fields alongside the file.
@@ -14,6 +19,17 @@ export class SendWhatsAppMediaDto {
   @IsString()
   @MaxLength(1024)
   caption?: string;
+
+  @IsOptional()
+  @IsUUID()
+  replyToMessageId?: string;
+}
+
+export class ReactWhatsAppMessageDto {
+  // A single emoji; an empty string removes our reaction.
+  @IsString()
+  @MaxLength(16)
+  emoji!: string;
 }
 
 export class SendWhatsAppTemplateDto {

@@ -8,30 +8,82 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { ReadableStream as WebReadableStream } from 'stream/web';
 
-// WhatsApp's own caps: 100 MB for documents, 16 MB for audio/video, 5 MB images.
+// WhatsApp's own cap on any media file we download.
 export const MAX_WHATSAPP_MEDIA_BYTES = 100 * 1024 * 1024;
 
-// What a CRM user may attach from the chat. WhatsApp takes JPEG/PNG images
-// up to 5 MB; a PDF goes as a document (WhatsApp's own cap is 100 MB).
+// What a CRM user may attach from the chat, with WhatsApp's own per-type
+// caps: images 5 MB, video and audio 16 MB, documents 100 MB (we stop at 50).
 export const MAX_OUTBOUND_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_OUTBOUND_VIDEO_BYTES = 16 * 1024 * 1024;
+export const MAX_OUTBOUND_AUDIO_BYTES = 16 * 1024 * 1024;
 export const MAX_OUTBOUND_DOCUMENT_BYTES = 50 * 1024 * 1024;
 
+export type OutboundMessageType = 'image' | 'video' | 'audio' | 'document';
+
 export interface OutboundMediaType {
-  messageType: 'image' | 'document';
+  messageType: OutboundMessageType;
   mimeType: string;
   ext: string;
+  maxBytes: number;
 }
 
-// Recognised by the file's first bytes, not its name or the browser-reported type.
-const OUTBOUND_TYPES: (OutboundMediaType & { matches: (b: Buffer) => boolean })[] = [
+const MAX_BY_TYPE: Record<OutboundMessageType, number> = {
+  image: MAX_OUTBOUND_IMAGE_BYTES,
+  video: MAX_OUTBOUND_VIDEO_BYTES,
+  audio: MAX_OUTBOUND_AUDIO_BYTES,
+  document: MAX_OUTBOUND_DOCUMENT_BYTES,
+};
+
+const ascii = (b: Buffer, from: number, to: number) => b.subarray(from, to).toString('latin1');
+const ZIP_MAGIC = (b: Buffer) => b[0] === 0x50 && b[1] === 0x4b && (b[2] === 0x03 || b[2] === 0x05);
+const OLE_MAGIC = (b: Buffer) => b.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]));
+const LOOKS_LIKE_TEXT = (b: Buffer) => !b.subarray(0, 8192).includes(0);
+
+// Office / text documents can't be told apart by their first bytes alone
+// (a .docx and a .xlsx are both zips), so the file name's extension picks the
+// MIME type and the first bytes must still match that family.
+const DOCUMENT_BY_EXT: Record<string, { mimeType: string; matches: (b: Buffer) => boolean }> = {
+  '.doc': { mimeType: 'application/msword', matches: OLE_MAGIC },
+  '.docx': { mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', matches: ZIP_MAGIC },
+  '.xls': { mimeType: 'application/vnd.ms-excel', matches: OLE_MAGIC },
+  '.xlsx': { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', matches: ZIP_MAGIC },
+  '.ppt': { mimeType: 'application/vnd.ms-powerpoint', matches: OLE_MAGIC },
+  '.pptx': { mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', matches: ZIP_MAGIC },
+  '.txt': { mimeType: 'text/plain', matches: LOOKS_LIKE_TEXT },
+  '.csv': { mimeType: 'text/csv', matches: LOOKS_LIKE_TEXT },
+};
+
+/** Names the media type of an ISO-base-media file (mp4 family) from its `ftyp` brand. */
+function isoMediaType(b: Buffer): Omit<OutboundMediaType, 'maxBytes'> | null {
+  if (ascii(b, 4, 8) !== 'ftyp') return null;
+  const brand = ascii(b, 8, 12);
+  if (brand === 'M4A ' || brand === 'M4B ') return { messageType: 'audio', mimeType: 'audio/mp4', ext: '.m4a' };
+  if (brand.startsWith('3gp')) return { messageType: 'video', mimeType: 'video/3gpp', ext: '.3gp' };
+  return { messageType: 'video', mimeType: 'video/mp4', ext: '.mp4' };
+}
+
+// Recognised by the file's first bytes, not the browser-reported type.
+const SNIFFERS: ((b: Buffer, fileName: string) => Omit<OutboundMediaType, 'maxBytes'> | null)[] = [
   // The PDF header may sit anywhere in the first 1 KB.
-  { messageType: 'document', mimeType: 'application/pdf', ext: '.pdf', matches: (b) => b.subarray(0, 1024).includes('%PDF-') },
-  { messageType: 'image', mimeType: 'image/jpeg', ext: '.jpg', matches: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  {
-    messageType: 'image',
-    mimeType: 'image/png',
-    ext: '.png',
-    matches: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  (b) => (b.subarray(0, 1024).includes('%PDF-') ? { messageType: 'document', mimeType: 'application/pdf', ext: '.pdf' } : null),
+  (b) => (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? { messageType: 'image', mimeType: 'image/jpeg', ext: '.jpg' } : null),
+  (b) =>
+    b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      ? { messageType: 'image', mimeType: 'image/png', ext: '.png' }
+      : null,
+  (b) => isoMediaType(b),
+  (b) => (ascii(b, 0, 4) === 'OggS' ? { messageType: 'audio', mimeType: 'audio/ogg', ext: '.ogg' } : null),
+  (b) => (ascii(b, 0, 5) === '#!AMR' ? { messageType: 'audio', mimeType: 'audio/amr', ext: '.amr' } : null),
+  (b) =>
+    ascii(b, 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe6) === 0xe2)
+      ? { messageType: 'audio', mimeType: 'audio/mpeg', ext: '.mp3' }
+      : null,
+  // ADTS AAC: 0xFFF1 / 0xFFF9 (MPEG-4 / MPEG-2, no CRC).
+  (b) => (b[0] === 0xff && (b[1] === 0xf1 || b[1] === 0xf9) ? { messageType: 'audio', mimeType: 'audio/aac', ext: '.aac' } : null),
+  (b, fileName) => {
+    const ext = /\.[a-z0-9]+$/i.exec(fileName)?.[0].toLowerCase() ?? '';
+    const doc = DOCUMENT_BY_EXT[ext];
+    return doc && doc.matches(b) ? { messageType: 'document', mimeType: doc.mimeType, ext } : null;
   },
 ];
 
@@ -47,6 +99,14 @@ const EXTENSIONS: Record<string, string> = {
   'video/mp4': '.mp4',
   'video/3gpp': '.3gp',
   'application/pdf': '.pdf',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
 };
 
 /**
@@ -83,9 +143,12 @@ export class WhatsAppMediaStorageService {
   }
 
   /** The kind of attachment a chat upload is, or null when it isn't one we send. */
-  detectOutboundType(buffer: Buffer): OutboundMediaType | null {
-    const type = OUTBOUND_TYPES.find((t) => t.matches(buffer));
-    return type ? { messageType: type.messageType, mimeType: type.mimeType, ext: type.ext } : null;
+  detectOutboundType(buffer: Buffer, fileName = ''): OutboundMediaType | null {
+    for (const sniff of SNIFFERS) {
+      const type = sniff(buffer, fileName);
+      if (type) return { ...type, maxBytes: MAX_BY_TYPE[type.messageType] };
+    }
+    return null;
   }
 
   /** Writes a file sent from the chat and returns its storage key. */
