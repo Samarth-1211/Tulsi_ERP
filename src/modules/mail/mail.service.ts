@@ -353,6 +353,33 @@ export class MailService {
   }
 
   /**
+   * Code an Admin needs to move an employee's login onto this address. Sent to
+   * the new address, so entering it proves the employee can receive mail there.
+   */
+  async sendEmailChangeOtp(params: { to: string; name: string; otp: string; orgName: string }): Promise<void> {
+    const bodyHtml = [
+      greeting(params.name),
+      paragraph(
+        `Your <strong>${esc(params.orgName)}</strong> administrator is changing your login email to <strong>${esc(params.to)}</strong>. Share this code with them to confirm the change.`,
+      ),
+      otpPanel(params.otp),
+      note("The code is valid for 10 minutes. If you didn't expect this change, don't share the code — contact your administrator."),
+    ].join('');
+
+    await this.send(
+      params.to,
+      `${params.orgName} — code to confirm your new email`,
+      organizationShell(params.orgName, {
+        preheader: 'Your email change code — valid for 10 minutes.',
+        eyebrow: 'Account security',
+        heading: 'Confirm your new email address',
+        bodyHtml,
+      }),
+      this.orgFromName(params.orgName),
+    );
+  }
+
+  /**
    * Password reset code. Branded with the recipient's organization when they
    * have one, so the email looks like it came from their own company.
    */

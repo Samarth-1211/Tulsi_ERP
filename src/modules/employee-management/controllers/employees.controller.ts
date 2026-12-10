@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -6,7 +7,18 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 import { EmployeesService } from '../services/employees.service';
-import { UpdateProfileDto, UpdateEmployeeCodeDto, ChangeEmailDto, ChangePasswordDto } from '../dto/update-profile.dto';
+import {
+  UpdateProfileDto,
+  UpdateEmployeeCodeDto,
+  ChangeEmailDto,
+  ChangePasswordDto,
+  AdminUpdateEmployeeDto,
+  AdminEmailOtpDto,
+  AdminVerifyEmailOtpDto,
+} from '../dto/update-profile.dto';
+
+/** Each send is an email to an outside address — keep it from being used to spam. */
+const EMAIL_OTP_LIMIT = { default: { limit: 5, ttl: 10 * 60_000 } };
 
 @ApiTags('employees')
 @ApiBearerAuth('access-token')
@@ -68,6 +80,30 @@ export class EmployeesController {
   })
   getOverview(@CurrentUser() actor: AuthenticatedUser, @Param('id') id: string) {
     return this.employeesService.getOverview(actor, id);
+  }
+
+  @Patch(':id')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: "Admin edits an employee's name, phone and employee code (email changes go through the OTP routes)" })
+  adminUpdate(@CurrentUser() actor: AuthenticatedUser, @Param('id') id: string, @Body() dto: AdminUpdateEmployeeDto) {
+    return this.employeesService.adminUpdateEmployee(actor, id, dto);
+  }
+
+  @Post(':id/email/otp')
+  @Roles(Role.ADMIN)
+  @Throttle(EMAIL_OTP_LIMIT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Admin starts changing an employee's login email: a 6-digit OTP is emailed to the new address" })
+  adminRequestEmailOtp(@CurrentUser() actor: AuthenticatedUser, @Param('id') id: string, @Body() dto: AdminEmailOtpDto) {
+    return this.employeesService.adminRequestEmailOtp(actor, id, dto);
+  }
+
+  @Post(':id/email/verify')
+  @Roles(Role.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Admin enters the OTP from the new inbox; the login email changes only now' })
+  adminVerifyEmailOtp(@CurrentUser() actor: AuthenticatedUser, @Param('id') id: string, @Body() dto: AdminVerifyEmailOtpDto) {
+    return this.employeesService.adminVerifyEmailOtp(actor, id, dto);
   }
 
   @Patch(':id/employee-code')

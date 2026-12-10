@@ -164,7 +164,7 @@ Response by role:
 | Method | Endpoint | Description |
 |---|---|---|
 | `POST/GET` | `/managers`, `/managers/:id` | Admin creates / lists managers (invite email) |
-| `PATCH` | `/managers/:id`, `/managers/:id/deactivate`, `/managers/:id/reactivate` | Update / status |
+| `PATCH` | `/managers/:id`, `/managers/:id/deactivate`, `/managers/:id/reactivate` | Update / status (email changes are refused here — use `/employees/:id/email/otp`) |
 | `DELETE` | `/managers/:id` | Delete with handover |
 | `POST/GET` | `/manager/team-members` | Manager creates / lists own CALLER, DELIVERY_PARTNER, WAREHOUSE_STAFF (`?role=&isActive=&page=&pageSize=`) |
 | `GET/PATCH/DELETE` | `/manager/team-members/:id` | One member (name, phone, `isActive`) |
@@ -207,6 +207,9 @@ Check-out response: the attendance row with `status: "CHECKED_OUT"`, `checkOutAt
 | `GET` | `/employees/team-summary` · `/team-rollup` | MANAGER | Team workload; today's attendance + lead snapshot + target |
 | `PATCH` | `/employees/me/profile` · `/me/email` · `/me/password` | Self | Own profile |
 | `PATCH` | `/employees/:id/employee-code` | MANAGER (team), ADMIN | Set employee code |
+| `PATCH` | `/employees/:id` | ADMIN | Edit name / phone / employee code of any non-Admin employee in the org |
+| `POST` | `/employees/:id/email/otp` | ADMIN | `{ newEmail }` → 6-digit OTP (10 min, 5 tries) emailed to the new address; nothing changes yet |
+| `POST` | `/employees/:id/email/verify` | ADMIN | `{ otp }` → login email switches to the new address (marked verified) |
 | `GET` | `/activities/report?employeeId&from&to` | Self, their manager, ADMIN | Day-by-day `{ present, attendance, activities }` + `summary { totalDays, presentDays, absentDays }` (weekly/monthly views roll up these days) |
 | `POST/GET` | `/activities`, `/activities/me`, `/activities/team`, `/activities/org` | Various | Employee activity log |
 | `POST/GET/PATCH` | `/leave/apply`, `/leave/me`, `/leave/team/pending`, `/leave/org`, `/leave/:id/approve`, `/leave/:id/reject` | Various | Leave requests |

@@ -8,7 +8,15 @@ import { EmailDeliveryStatus } from '../../mail/mail.service';
 import { EmailChangeService } from '../../verification/email-change.service';
 import { AttendanceService } from './attendance.service';
 import { TargetsService } from './targets.service';
-import { UpdateProfileDto, UpdateEmployeeCodeDto, ChangeEmailDto, ChangePasswordDto } from '../dto/update-profile.dto';
+import {
+  UpdateProfileDto,
+  UpdateEmployeeCodeDto,
+  ChangeEmailDto,
+  ChangePasswordDto,
+  AdminUpdateEmployeeDto,
+  AdminEmailOtpDto,
+  AdminVerifyEmailOtpDto,
+} from '../dto/update-profile.dto';
 
 const SALT_ROUNDS = 12;
 
@@ -347,6 +355,102 @@ const isPrivilegedViewer: boolean = ([Role.SUPER_ADMIN, Role.ADMIN] as Role[]).i
     ]);
 
     return { success: true };
+  }
+
+  /**
+   * An employee an Admin may edit: anyone in the Admin's org except other
+   * Admins (an Admin taking over another Admin's login would be an escalation).
+   */
+  private async getAdminEditableEmployee(actor: AuthenticatedUser, employeeId: string) {
+    if (actor.role !== Role.ADMIN) {
+      throw new ForbiddenException("Only an Admin can edit an employee's details");
+    }
+
+    const employee = await this.prisma.user.findFirst({
+      where: { id: employeeId, orgId: actor.orgId, deletedAt: null },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee not found');
+    }
+    if (employee.role === Role.ADMIN || employee.role === Role.SUPER_ADMIN) {
+      throw new ForbiddenException("An Admin's details can only be changed by that Admin");
+    }
+
+    return employee;
+  }
+
+  /** Admin edits name / phone / employee code of any employee in the org. */
+  async adminUpdateEmployee(actor: AuthenticatedUser, employeeId: string, dto: AdminUpdateEmployeeDto): Promise<EmployeeProfile> {
+    await this.getAdminEditableEmployee(actor, employeeId);
+
+    if (dto.employeeCode) {
+      const clash = await this.prisma.user.findFirst({
+        where: { orgId: actor.orgId, employeeCode: dto.employeeCode, NOT: { id: employeeId } },
+      });
+      if (clash) {
+        throw new ConflictException('This employee code is already in use in your organization');
+      }
+    }
+
+    await this.prisma.user.update({
+      where: { id: employeeId },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
+        ...(dto.employeeCode !== undefined ? { employeeCode: dto.employeeCode } : {}),
+      },
+    });
+
+    await this.prisma.notification.create({
+      data: {
+        orgId: actor.orgId,
+        userId: employeeId,
+        type: NotificationType.GENERIC,
+        title: 'Profile updated',
+        message: 'Your administrator updated your profile details.',
+      },
+    });
+
+    return this.getProfile(actor, employeeId);
+  }
+
+  /** Step 1 of an Admin changing an employee's email: send a code to the new address. */
+  async adminRequestEmailOtp(actor: AuthenticatedUser, employeeId: string, dto: AdminEmailOtpDto) {
+    const employee = await this.getAdminEditableEmployee(actor, employeeId);
+
+    if (dto.newEmail === employee.email.toLowerCase()) {
+      throw new BadRequestException('This is already the employee\'s email address');
+    }
+
+    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: actor.orgId }, select: { name: true } });
+    const { expiresAt } = await this.emailChangeService.requestAdminChangeOtp({
+      userId: employeeId,
+      name: employee.name,
+      newEmail: dto.newEmail,
+      orgName: org.name,
+      requestedById: actor.userId,
+    });
+
+    return { sentTo: dto.newEmail, expiresAt };
+  }
+
+  /** Step 2: the code from the new inbox is entered; only now does the login email change. */
+  async adminVerifyEmailOtp(actor: AuthenticatedUser, employeeId: string, dto: AdminVerifyEmailOtpDto): Promise<EmployeeProfile> {
+    await this.getAdminEditableEmployee(actor, employeeId);
+
+    const { newEmail } = await this.emailChangeService.confirmAdminChange(employeeId, dto.otp);
+
+    await this.prisma.notification.create({
+      data: {
+        orgId: actor.orgId,
+        userId: employeeId,
+        type: NotificationType.GENERIC,
+        title: 'Email updated',
+        message: `Your administrator changed your login email to ${newEmail}. Use it from your next sign-in.`,
+      },
+    });
+
+    return this.getProfile(actor, employeeId);
   }
 
   async setEmployeeCode(actor: AuthenticatedUser, employeeId: string, dto: UpdateEmployeeCodeDto): Promise<EmployeeProfile> {

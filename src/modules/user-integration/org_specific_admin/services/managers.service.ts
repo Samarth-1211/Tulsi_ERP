@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -12,7 +13,6 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { AuthenticatedUser } from '../../../../common/decorators/current-user.decorator';
 import { MailService } from '../../../mail/mail.service';
 import { VerificationService } from '../../../verification/verification.service';
-import { EmailChangeService } from '../../../verification/email-change.service';
 import { UserDeletionService } from '../../../../common/services/user-deletion.service';
 import { CreateManagerDto } from '../dto/create-manager.dto';
 import { UpdateManagerDto } from '../dto/update-manager.dto';
@@ -27,7 +27,6 @@ export class ManagersService {
     private readonly configService: ConfigService,
     private readonly mailService: MailService,
     private readonly verificationService: VerificationService,
-    private readonly emailChangeService: EmailChangeService,
     private readonly userDeletionService: UserDeletionService,
   ) {}
 
@@ -182,34 +181,21 @@ export class ManagersService {
     this.assertAdmin(actor);
     const manager = await this.getOrgScopedManager(actor, id);
 
-    // Re-sending the current address must not reset verification.
-    const emailChanged = dto.email !== undefined && dto.email !== manager.email.toLowerCase();
-
-    if (emailChanged) {
-      const existing = await this.prisma.user.findUnique({
-        where: {
-          email: dto.email!,
-        },
-      });
-      if (existing && existing.id !== id) {
-        throw new ConflictException('A user with this email already exists');
-      }
+    // Re-sending the current address is fine; a different one must be proven
+    // with an OTP sent to it (POST /employees/:id/email/otp, then /email/verify).
+    if (dto.email !== undefined && dto.email !== manager.email.toLowerCase()) {
+      throw new BadRequestException(
+        "To change a Manager's email, send an OTP to the new address and enter it (POST /employees/:id/email/otp).",
+      );
     }
 
-    const updated = await this.prisma.user.update({
+    return this.prisma.user.update({
       where: { id },
       data: {
         name: dto.name,
         phone: dto.phone,
       },
     });
-
-    if (!emailChanged) {
-      return updated;
-    }
-
-    const { user, emailDelivery } = await this.emailChangeService.changeEmail(id, dto.email!);
-    return { ...user, emailDelivery };
   }
 
   async deactivateManager(actor: AuthenticatedUser, id: string) {

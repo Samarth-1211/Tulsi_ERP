@@ -430,7 +430,8 @@ model User {
   tasksCreated             Task[]                   @relation("TaskCreatedBy")
   verificationTokens       VerificationToken[]
   passwordResetOtps        PasswordResetOtp[]
-  pushSubscriptions        PushSubscription[]
+  emailChangeOtps          EmailChangeOtp[]
+  pushSubscriptions       PushSubscription[]
   tripsCreated             Trip[]                   @relation("TripCreatedBy")
   tripMemberships          TripMember[]
 
@@ -1131,6 +1132,27 @@ model PasswordResetOtp {
 
   @@index([userId])
   @@map("password_reset_otps")
+}
+
+// OTP an Admin requests to move an employee to a new login email. The code is
+// sent to the new address; User.email changes only once it is entered.
+model EmailChangeOtp {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  newEmail      String
+  requestedById String
+  otpHash       String
+  attempts      Int       @default(0)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("email_change_otps")
 }
 
 // One browser/device a user turned push notifications on for (Web Push API).
