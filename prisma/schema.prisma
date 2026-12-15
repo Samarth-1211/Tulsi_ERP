@@ -153,6 +153,8 @@ enum NotificationType {
   TASK_ALLOTTED
   // Someone shared a planned trip with this user.
   TRIP_SHARED
+  // A customer's payment is still pending 21+ days after the order date — sent to the org's Admins only.
+  PAYMENT_DUE
 }
 
 enum UserAuditAction {
@@ -330,6 +332,7 @@ model Organization {
   tasks              Task[]
   verificationTokens VerificationToken[]
   trips              Trip[]
+  paymentDues        PaymentDue[]
 }
 
 model OrgSettings {
@@ -1423,4 +1426,41 @@ model StockMovement {
 
   @@index([productId, createdAt])
   @@map("stock_movements")
+}
+
+enum PaymentDueStatus {
+  PENDING
+  PAID
+}
+
+/// Money a customer still owes, tracked only as a number of sheets per product —
+/// never an amount (each customer's rate is private to the owner). A pending due
+/// turns into a reminder for the org's Admins once it is 21+ days past its order date.
+model PaymentDue {
+  id    String       @id @default(uuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id])
+
+  customerName  String
+  customerPhone String?
+
+  productName    String
+  numberOfSheets Int
+  orderDate      DateTime @db.Date
+  note           String?
+
+  status PaymentDueStatus @default(PENDING)
+  paidAt DateTime?
+
+  // When the 21-day overdue reminder was sent, so it fires only once per due.
+  reminderSentAt DateTime?
+
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([orgId, status, deletedAt])
+  @@index([orgId, orderDate])
+  @@map("payment_dues")
 }

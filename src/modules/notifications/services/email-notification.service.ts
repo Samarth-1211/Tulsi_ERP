@@ -25,6 +25,7 @@ const TYPE_LABELS: Record<NotificationType, string> = {
   [NotificationType.LEAD_CAPTURED]: 'New lead',
   [NotificationType.LEAD_UPDATED]: 'Lead updated',
   [NotificationType.LEAD_DELETED]: 'Lead deleted',
+  [NotificationType.PAYMENT_DUE]: 'Payment due',
   [NotificationType.GENERIC]: 'Update',
 };
 

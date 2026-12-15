@@ -23,6 +23,7 @@ import { VerificationModule } from './modules/verification/verification.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { TaskAllotmentModule } from './modules/task-allotment/task-allotment.module';
 import { TripsModule } from './modules/trips/trips.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { TripsModule } from './modules/trips/trips.module';
     InventoryModule,
     TaskAllotmentModule,
     TripsModule,
+    PaymentsModule,
   ],
   controllers: [HealthController],
   providers: [
