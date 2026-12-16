@@ -126,12 +126,17 @@ export class LeadAllocationService {
     const { allocationTargetRole, allocateOnlyCheckedIn } = await this.getSettings(orgId, tx);
     const today = businessDateOnly();
 
+    // Weighted round-robin: among eligible users, pick whoever is furthest below
+    // their fair share — the lowest (leads assigned ÷ weight). A user with weight
+    // 2 is therefore picked about twice as often as one with weight 1. Weight 0
+    // opts a user out entirely. Ties fall back to the longest-waiting user.
     const pick = (skipLocked: boolean) => tx.$queryRaw<{ id: string }[]>`
       SELECT u.id FROM "User" u
       WHERE u."orgId" = ${orgId}
         AND u.role = ${allocationTargetRole}::"Role"
         AND u.status = ${UserStatus.ACTIVE}::"UserStatus"
         AND u."deletedAt" IS NULL
+        AND u."leadAllocationWeight" > 0
         AND (${allocateOnlyCheckedIn} = false OR EXISTS (
           SELECT 1 FROM "Attendance" a
           WHERE a."userId" = u.id AND a.date = ${today}::date AND a.status = 'CHECKED_IN'::"AttendanceStatus"
@@ -141,7 +146,8 @@ export class LeadAllocationService {
           WHERE l."userId" = u.id AND l.status = ${LeaveStatus.APPROVED}::"LeaveStatus"
             AND l."startDate" <= ${today}::date AND l."endDate" >= ${today}::date
         )
-      ORDER BY u."lastLeadAssignedAt" ASC NULLS FIRST, u.id ASC
+      ORDER BY (u."roundRobinAssignedCount"::numeric / u."leadAllocationWeight") ASC,
+               u."lastLeadAssignedAt" ASC NULLS FIRST, u.id ASC
       LIMIT 1
       ${skipLocked ? Prisma.sql`FOR UPDATE OF u SKIP LOCKED` : Prisma.sql`FOR UPDATE OF u`}`;
 
@@ -155,7 +161,10 @@ export class LeadAllocationService {
       return null;
     }
 
-    await tx.user.update({ where: { id: row.id }, data: { lastLeadAssignedAt: new Date() } });
+    await tx.user.update({
+      where: { id: row.id },
+      data: { lastLeadAssignedAt: new Date(), roundRobinAssignedCount: { increment: 1 } },
+    });
     return row.id;
   }
 

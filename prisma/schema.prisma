@@ -382,6 +382,12 @@ model User {
   managerId          String?
   createdById        String?
   lastLeadAssignedAt DateTime? // round-robin cursor
+  // Weighted round-robin: a user's share of auto-assigned leads relative to the
+  // others (default 1 = equal). Higher = more leads; 0 = paused, gets none.
+  leadAllocationWeight    Int @default(1)
+  // Running count of leads auto-assigned by round-robin; drives the weighted
+  // deficit pick (next lead goes to whoever has the lowest count ÷ weight).
+  roundRobinAssignedCount Int @default(0)
   lastLoginAt        DateTime?
   deletedAt          DateTime?
   createdAt          DateTime   @default(now())
